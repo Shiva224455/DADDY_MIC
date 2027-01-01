@@ -21,7 +21,6 @@ android {
             buildPython "python3"
             pip {
                 install "kurigram"
-                install "tgcrypto"
             }
         }
     }
