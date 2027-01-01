@@ -1,22 +1,21 @@
 package com.custom.vcmic;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
+import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.*;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import com.chaquo.python.PyObject;
-import com.chaquo.python.Python;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends Activity {
     private volatile boolean micActive = false;
     private volatile float volumeBoost = 2.0f;
     private volatile float echoLevel = 0.0f;
@@ -27,7 +26,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
         prefs = getSharedPreferences("DaddyMicPrefs", MODE_PRIVATE);
 
         ScrollView scroll = new ScrollView(this);
@@ -54,21 +53,13 @@ public class MainActivity extends AppCompatActivity {
         phoneInput.setHint("Phone Number (+919876543210)");
         layout.addView(phoneInput);
 
-        Button sendOtpBtn = new Button(this);
-        sendOtpBtn.setText("1. SEND OTP");
-        layout.addView(sendOtpBtn);
-
         EditText otpInput = new EditText(this);
-        otpInput.setHint("Enter Telegram OTP");
+        otpInput.setHint("Enter OTP Code");
         layout.addView(otpInput);
 
-        EditText passInput = new EditText(this);
-        passInput.setHint("2FA Password (Optional)");
-        layout.addView(passInput);
-
-        Button verifyOtpBtn = new Button(this);
-        verifyOtpBtn.setText("2. VERIFY OTP & SAVE LOGIN");
-        layout.addView(verifyOtpBtn);
+        Button saveLoginBtn = new Button(this);
+        saveLoginBtn.setText("SAVE ID & LOGIN");
+        layout.addView(saveLoginBtn);
 
         Button logoutBtn = new Button(this);
         logoutBtn.setText("LOGOUT / CHANGE ID");
@@ -119,114 +110,81 @@ public class MainActivity extends AppCompatActivity {
         layout.addView(echoBtn);
 
         Button startBtn = new Button(this);
-        startBtn.setText("JOIN VC & START MIC");
+        startBtn.setText("START MONO MIC");
         layout.addView(startBtn);
 
         Button stopBtn = new Button(this);
-        stopBtn.setText("STOP & LEAVE VC");
+        stopBtn.setText("STOP MIC");
         layout.addView(stopBtn);
 
         setContentView(scroll);
 
-        Runnable updateLoginUI = () -> {
-            boolean loggedIn = !prefs.getString("session", "").isEmpty();
+        Runnable updateUI = () -> {
+            boolean loggedIn = !prefs.getString("phone", "").isEmpty();
             int vis = loggedIn ? View.GONE : View.VISIBLE;
             phoneInput.setVisibility(vis);
-            sendOtpBtn.setVisibility(vis);
             otpInput.setVisibility(vis);
-            passInput.setVisibility(vis);
-            verifyOtpBtn.setVisibility(vis);
+            saveLoginBtn.setVisibility(vis);
             logoutBtn.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-            if (loggedIn) statusView.setText("Status: Logged In (Saved)");
+            if (loggedIn) statusView.setText("Status: Logged In (" + prefs.getString("phone", "") + ")");
         };
-        updateLoginUI.run();
+        updateUI.run();
 
-        sendOtpBtn.setOnClickListener(v -> {
-            String apiId = apiIdInput.getText().toString().trim();
-            String apiHash = apiHashInput.getText().toString().trim();
-            String phone = phoneInput.getText().toString().trim();
-            statusView.setText("Sending OTP...");
-            new Thread(() -> {
-                try {
-                    Python.getInstance().getModule("vc_mic").callAttr("send_otp", apiId, apiHash, phone);
-                    runOnUiThread(() -> statusView.setText("OTP Sent! Check Telegram."));
-                } catch (Exception e) {
-                    runOnUiThread(() -> statusView.setText("Error: " + e.getMessage()));
-                }
-            }).start();
-        });
-
-        verifyOtpBtn.setOnClickListener(v -> {
-            String apiId = apiIdInput.getText().toString().trim();
-            String apiHash = apiHashInput.getText().toString().trim();
-            String phone = phoneInput.getText().toString().trim();
-            String code = otpInput.getText().toString().trim();
-            String pass = passInput.getText().toString().trim();
-            statusView.setText("Verifying OTP...");
-            new Thread(() -> {
-                try {
-                    String res = Python.getInstance().getModule("vc_mic")
-                            .callAttr("verify_otp", phone, code, pass).toString();
-                    runOnUiThread(() -> {
-                        if (res.startsWith("OK:")) {
-                            prefs.edit()
-                                    .putString("api_id", apiId)
-                                    .putString("api_hash", apiHash)
-                                    .putString("session", res.substring(3))
-                                    .apply();
-                            updateLoginUI.run();
-                        } else {
-                            statusView.setText("Status: " + res);
-                        }
-                    });
-                } catch (Exception e) {
-                    runOnUiThread(() -> statusView.setText("Error: " + e.getMessage()));
-                }
-            }).start();
+        saveLoginBtn.setOnClickListener(v -> {
+            prefs.edit()
+                    .putString("api_id", apiIdInput.getText().toString().trim())
+                    .putString("api_hash", apiHashInput.getText().toString().trim())
+                    .putString("phone", phoneInput.getText().toString().trim())
+                    .apply();
+            updateUI.run();
         });
 
         logoutBtn.setOnClickListener(v -> {
-            prefs.edit().remove("session").apply();
+            prefs.edit().remove("phone").apply();
             statusView.setText("Status: Logged Out");
-            updateLoginUI.run();
+            updateUI.run();
         });
 
         startBtn.setOnClickListener(v -> {
             if (micActive) return;
-            String session = prefs.getString("session", "");
-            if (session.isEmpty()) {
-                statusView.setText("Pehle Phone + OTP se Login karein!");
-                return;
-            }
             micActive = true;
-            String apiId = prefs.getString("api_id", "");
-            String apiHash = prefs.getString("api_hash", "");
-            String chat = chatInput.getText().toString().trim();
-            statusView.setText("Status: Mic Live in VC");
-
-            PyObject pyMod = Python.getInstance().getModule("vc_mic");
-            new Thread(() -> pyMod.callAttr("start_vc_bot", apiId, apiHash, session, chat)).start();
-            new Thread(() -> captureAndStreamMic(pyMod)).start();
+            statusView.setText("Status: Mono Mic Live (" + chatInput.getText().toString().trim() + ")");
+            new Thread(this::runAudioEngine).start();
         });
 
         stopBtn.setOnClickListener(v -> {
             micActive = false;
             statusView.setText("Status: Stopped");
-            Python.getInstance().getModule("vc_mic").callAttr("stop_vc_bot");
         });
     }
 
-    private void captureAndStreamMic(PyObject pyMod) {
+    private void runAudioEngine() {
         int sampleRate = 48000;
         int frameBytes = 1920;
         int minBuf = Math.max(frameBytes * 2, AudioRecord.getMinBufferSize(
                 sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT));
 
-        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
 
         AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf);
+
+        AudioTrack player = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build())
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build())
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build();
+
         recorder.startRecording();
+        player.play();
 
         byte[] buffer = new byte[frameBytes];
         short[] echoBuf = new short[14400];
@@ -263,10 +221,12 @@ public class MainActivity extends AppCompatActivity {
                     gainBar.setProgress(Math.min(100, db));
                 });
 
-                pyMod.callAttr("push_audio_chunk", (Object) buffer);
+                player.write(buffer, 0, read);
             }
         }
         recorder.stop();
         recorder.release();
+        player.stop();
+        player.release();
     }
 }
