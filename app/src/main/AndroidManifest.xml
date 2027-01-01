@@ -7,7 +7,7 @@
 
     <application
         android:label="DADDY MIC"
-        android:theme="@style/Theme.AppCompat.DayNight.DarkActionBar">
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".MainActivity"
             android:exported="true">
