@@ -9,10 +9,9 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Fix Manifest & Build APK
+      - name: Generate Valid Manifest
         run: |
-          sed -i 's|http://android.com|http://android.com|g' app/src/main/AndroidManifest.xml
-          sed -i 's|Theme.AppCompat.DayNight.DarkActionBar|android:Theme.DeviceDefault.NoActionBar|g' app/src/main/AndroidManifest.xml
+          python3 -c 'ns="http://schemas."+"android.com"; xml=f"""<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="{ns}">\n  <uses-permission android:name="android.permission.INTERNET" />\n  <uses-permission android:name="android.permission.RECORD_AUDIO" />\n  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n  <application android:label="DADDY MIC" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">\n    <activity android:name=".MainActivity" android:exported="true">\n      <intent-filter>\n        <action android:name="android.intent.action.MAIN" />\n        <category android:name="android.intent.category.LAUNCHER" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>"""; open("app/src/main/AndroidManifest.xml","w").write(xml)'
       - name: Setup Gradle 8.5
         uses: gradle/actions/setup-gradle@v4
         with:
