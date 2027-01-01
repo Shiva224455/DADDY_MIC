@@ -9,9 +9,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Generate Valid Manifest
-        run: |
-          python3 -c 'ns="http://schemas."+"android.com"; xml=f"""<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="{ns}">\n  <uses-permission android:name="android.permission.INTERNET" />\n  <uses-permission android:name="android.permission.RECORD_AUDIO" />\n  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n  <application android:label="DADDY MIC" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">\n    <activity android:name=".MainActivity" android:exported="true">\n      <intent-filter>\n        <action android:name="android.intent.action.MAIN" />\n        <category android:name="android.intent.category.LAUNCHER" />\n      </intent-filter>\n    </activity>\n  </application>\n</manifest>"""; open("app/src/main/AndroidManifest.xml","w").write(xml)'
       - name: Setup Gradle 8.5
         uses: gradle/actions/setup-gradle@v4
         with:
