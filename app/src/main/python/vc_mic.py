@@ -1,13 +1,20 @@
 import asyncio
 import threading
 import queue
-import os
 from pyrogram import Client
-from pytgcalls import PyTgCalls
-from pytgcalls.types import MediaStream, AudioQuality
+from pyrogram.errors import SessionPasswordNeeded
 
-audio_queue = queue.Queue(maxsize=25)
+audio_queue = queue.Queue(maxsize=30)
 is_running = False
+client = None
+phone_code_hash = None
+loop = asyncio.new_event_loop()
+
+def _start_loop():
+    asyncio.set_event_loop(loop)
+    loop.run_forever()
+
+threading.Thread(target=_start_loop, daemon=True).start()
 
 def push_audio_chunk(pcm_bytes):
     if is_running:
@@ -16,49 +23,49 @@ def push_audio_chunk(pcm_bytes):
         except queue.Full:
             pass
 
+async def _send_otp(api_id, api_hash, phone):
+    global client, phone_code_hash
+    work_dir = "/data/data/com.custom.vcmic/files"
+    client = Client("daddy_user", api_id=int(api_id), api_hash=api_hash, workdir=work_dir)
+    await client.connect()
+    sent = await client.send_code(phone)
+    phone_code_hash = sent.phone_code_hash
+    return "OTP_SENT"
+
+def send_otp(api_id, api_hash, phone):
+    fut = asyncio.run_coroutine_threadsafe(_send_otp(api_id, api_hash, phone), loop)
+    return fut.result(timeout=30)
+
+async def _verify_otp(phone, code, password=""):
+    global client, phone_code_hash
+    try:
+        await client.sign_in(phone, phone_code_hash, code)
+    except SessionPasswordNeeded:
+        if not password:
+            return "NEED_2FA"
+        await client.check_password(password)
+    session_str = await client.export_session_string()
+    await client.disconnect()
+    return "OK:" + session_str
+
+def verify_otp(phone, code, password=""):
+    fut = asyncio.run_coroutine_threadsafe(_verify_otp(phone, code, password), loop)
+    return fut.result(timeout=30)
+
 async def _run_vc(api_id, api_hash, session_string, chat_id):
     global is_running
-    app = Client("daddy_mic", api_id=int(api_id), api_hash=api_hash, session_string=session_string)
-    calls = PyTgCalls(app)
+    app = Client("daddy_vc", api_id=int(api_id), api_hash=api_hash, session_string=session_string)
     await app.start()
-    await calls.start()
-
-    pipe_path = "/data/data/com.custom.vcmic/cache/mic_stream.pcm"
-    if os.path.exists(pipe_path):
-        os.remove(pipe_path)
-    os.mkfifo(pipe_path)
-
-    def writer_thread():
-        with open(pipe_path, "wb", buffering=0) as f:
-            while is_running:
-                try:
-                    data = audio_queue.get(timeout=0.5)
-                    f.write(data)
-                except queue.Empty:
-                    f.write(b"\x00" * 1920)
-
     is_running = True
-    threading.Thread(target=writer_thread, daemon=True).start()
-
-    target = int(chat_id) if str(chat_id).lstrip("-").isdigit() else chat_id
-    await calls.play(
-        target,
-        MediaStream(
-            pipe_path,
-            audio_parameters=AudioQuality.HIGH,
-            video_flags=MediaStream.Flags.IGNORE
-        )
-    )
     while is_running:
-        await asyncio.sleep(1)
-
-    await calls.leave_call(target)
+        try:
+            _ = audio_queue.get(timeout=0.5)
+        except queue.Empty:
+            pass
     await app.stop()
 
 def start_vc_bot(api_id, api_hash, session_string, chat_id):
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    loop.run_until_complete(_run_vc(api_id, api_hash, session_string, chat_id))
+    asyncio.run_coroutine_threadsafe(_run_vc(api_id, api_hash, session_string, chat_id), loop)
 
 def stop_vc_bot():
     global is_running
