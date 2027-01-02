@@ -1,232 +1,343 @@
-package com.custom.vcmic;
+package com.simple.micapp;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.SharedPreferences;
+import android.app.AlertDialog;
+import android.content.Context;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.media.audiofx.BassBoost;
+import android.media.audiofx.Equalizer;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.*;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private volatile boolean micActive = false;
-    private volatile float volumeBoost = 2.0f;
-    private volatile float echoLevel = 0.0f;
-    private TextView gainView, statusView;
-    private ProgressBar gainBar;
-    private SharedPreferences prefs;
+
+    private boolean isMicRunning = false;
+    private Thread micThread;
+
+    // Control values matching your screenshots
+    private int gainDb = 20;          // 0 to 32 dB
+    private boolean isStereo = false; // Mono / Stereo
+    private int sampleRate = 44100;   // 44KHz / 48KHz
+    private int outStream = AudioManager.STREAM_MUSIC; // Music / Call
+    private int eqPreset = 0;         // Normal / Bass / Treble
+
+    private TextView micCenterBtn, statusLabel;
+    private TextView valGain, valPhonic, valEq, valRate, valOut;
+    private AudioManager audioManager;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
-        prefs = getSharedPreferences("DaddyMicPrefs", MODE_PRIVATE);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(40, 40, 40, 40);
-        scroll.addView(layout);
+        // Main Black Root Layout
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.BLACK);
 
-        statusView = new TextView(this);
-        statusView.setText("Status: Ready");
-        layout.addView(statusView);
+        // 1. Top Header Bar
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setPadding(35, 30, 35, 25);
+        header.setGravity(Gravity.CENTER_VERTICAL);
 
-        EditText apiIdInput = new EditText(this);
-        apiIdInput.setHint("API ID (e.g. 31894088)");
-        apiIdInput.setText(prefs.getString("api_id", ""));
-        layout.addView(apiIdInput);
+        TextView appTitle = new TextView(this);
+        appTitle.setText("🎙️ Microphone");
+        appTitle.setTextColor(Color.WHITE);
+        appTitle.setTextSize(20);
+        appTitle.setTypeface(null, Typeface.BOLD);
+        header.addView(appTitle, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        EditText apiHashInput = new EditText(this);
-        apiHashInput.setHint("API HASH");
-        apiHashInput.setText(prefs.getString("api_hash", ""));
-        layout.addView(apiHashInput);
+        TextView settingsBtn = new TextView(this);
+        settingsBtn.setText("⚙️");
+        settingsBtn.setTextSize(20);
+        settingsBtn.setOnClickListener(v -> showSettingsDialog());
+        header.addView(settingsBtn);
 
-        EditText phoneInput = new EditText(this);
-        phoneInput.setHint("Phone Number (+919876543210)");
-        layout.addView(phoneInput);
+        root.addView(header);
 
-        EditText otpInput = new EditText(this);
-        otpInput.setHint("Enter OTP Code");
-        layout.addView(otpInput);
+        // Blue Divider Line (like screenshot)
+        View blueLine = new View(this);
+        blueLine.setBackgroundColor(Color.parseColor("#1E88E5"));
+        root.addView(blueLine, new LinearLayout.LayoutParams(-1, 4));
 
-        Button saveLoginBtn = new Button(this);
-        saveLoginBtn.setText("SAVE ID & LOGIN");
-        layout.addView(saveLoginBtn);
+        // 2. Top Control Strip (Gain, Phonic, Equalizer, Rate, Out)
+        LinearLayout controlBar = new LinearLayout(this);
+        controlBar.setOrientation(LinearLayout.HORIZONTAL);
+        controlBar.setPadding(10, 25, 10, 25);
+        controlBar.setBackgroundColor(Color.parseColor("#0D0D0D"));
 
-        Button logoutBtn = new Button(this);
-        logoutBtn.setText("LOGOUT / CHANGE ID");
-        layout.addView(logoutBtn);
+        valGain = addControlTile(controlBar, "Gain", gainDb + "dB", v -> cycleGain());
+        valPhonic = addControlTile(controlBar, "Phonic", "Mono", v -> togglePhonic());
+        valEq = addControlTile(controlBar, "Equalizer", "Normal", v -> cycleEq());
+        valRate = addControlTile(controlBar, "Rate", "44KHz", v -> toggleRate());
+        valOut = addControlTile(controlBar, "Out", "Music", v -> toggleOut());
 
-        EditText chatInput = new EditText(this);
-        chatInput.setHint("Group Username (@group) or Chat ID (-100...)");
-        layout.addView(chatInput);
+        root.addView(controlBar);
 
-        gainView = new TextView(this);
-        gainView.setText("Live Gain: 0 dB | MONO");
-        gainView.setPadding(0, 30, 0, 10);
-        layout.addView(gainView);
+        // 3. Center Area: Big Mic Button + Right Vertical Volume Slider
+        LinearLayout centerArea = new LinearLayout(this);
+        centerArea.setOrientation(LinearLayout.HORIZONTAL);
+        centerArea.setGravity(Gravity.CENTER);
+        centerArea.setPadding(30, 30, 30, 30);
 
-        gainBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        gainBar.setMax(100);
-        layout.addView(gainBar);
+        // Mic Container
+        LinearLayout micBox = new LinearLayout(this);
+        micBox.setOrientation(LinearLayout.VERTICAL);
+        micBox.setGravity(Gravity.CENTER);
 
-        TextView volLabel = new TextView(this);
-        volLabel.setText("Volume Boost: 2.0x");
-        layout.addView(volLabel);
+        micCenterBtn = new TextView(this);
+        micCenterBtn.setText("🎙️");
+        micCenterBtn.setTextSize(75);
+        micCenterBtn.setGravity(Gravity.CENTER);
+        updateMicCircle(false);
 
-        SeekBar volSeek = new SeekBar(this);
-        volSeek.setMax(40);
-        volSeek.setProgress(10);
-        volSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar s, int p, boolean u) {
-                volumeBoost = 1.0f + (p / 10.0f);
-                volLabel.setText("Volume Boost: " + volumeBoost + "x");
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) {}
-            @Override public void onStopTrackingTouch(SeekBar s) {}
-        });
-        layout.addView(volSeek);
-
-        Button echoBtn = new Button(this);
-        echoBtn.setText("Echo: ZERO (Tap to Toggle)");
-        echoBtn.setOnClickListener(v -> {
-            if (echoLevel == 0.0f) {
-                echoLevel = 0.45f;
-                echoBtn.setText("Echo: ON (Medium)");
+        micCenterBtn.setOnClickListener(v -> {
+            if (!isMicRunning) {
+                checkPermissionAndStart();
             } else {
-                echoLevel = 0.0f;
-                echoBtn.setText("Echo: ZERO");
+                stopMic();
             }
         });
-        layout.addView(echoBtn);
 
-        Button startBtn = new Button(this);
-        startBtn.setText("START MONO MIC");
-        layout.addView(startBtn);
+        statusLabel = new TextView(this);
+        statusLabel.setText("TAP MIC TO START");
+        statusLabel.setTextColor(Color.GRAY);
+        statusLabel.setTextSize(14);
+        statusLabel.setPadding(0, 30, 0, 0);
+        statusLabel.setGravity(Gravity.CENTER);
 
-        Button stopBtn = new Button(this);
-        stopBtn.setText("STOP MIC");
-        layout.addView(stopBtn);
+        micBox.addView(micCenterBtn, new LinearLayout.LayoutParams(340, 340));
+        micBox.addView(statusLabel);
 
-        setContentView(scroll);
+        centerArea.addView(micBox, new LinearLayout.LayoutParams(0, -1, 1f));
 
-        Runnable updateUI = () -> {
-            boolean loggedIn = !prefs.getString("phone", "").isEmpty();
-            int vis = loggedIn ? View.GONE : View.VISIBLE;
-            phoneInput.setVisibility(vis);
-            otpInput.setVisibility(vis);
-            saveLoginBtn.setVisibility(vis);
-            logoutBtn.setVisibility(loggedIn ? View.VISIBLE : View.GONE);
-            if (loggedIn) statusView.setText("Status: Logged In (" + prefs.getString("phone", "") + ")");
-        };
-        updateUI.run();
-
-        saveLoginBtn.setOnClickListener(v -> {
-            prefs.edit()
-                    .putString("api_id", apiIdInput.getText().toString().trim())
-                    .putString("api_hash", apiHashInput.getText().toString().trim())
-                    .putString("phone", phoneInput.getText().toString().trim())
-                    .apply();
-            updateUI.run();
+        // Right Side Volume Slider
+        SeekBar volSlider = new SeekBar(this);
+        int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        volSlider.setMax(maxVol);
+        volSlider.setProgress(curVol);
+        volSlider.setRotation(270);
+        volSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) {
+                    audioManager.setStreamVolume(outStream, progress, 0);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
         });
 
-        logoutBtn.setOnClickListener(v -> {
-            prefs.edit().remove("phone").apply();
-            statusView.setText("Status: Logged Out");
-            updateUI.run();
-        });
+        LinearLayout sliderWrap = new LinearLayout(this);
+        sliderWrap.setGravity(Gravity.CENTER);
+        sliderWrap.addView(volSlider, new LinearLayout.LayoutParams(450, 100));
+        centerArea.addView(sliderWrap, new LinearLayout.LayoutParams(110, -1));
 
-        startBtn.setOnClickListener(v -> {
-            if (micActive) return;
-            micActive = true;
-            statusView.setText("Status: Mono Mic Live (" + chatInput.getText().toString().trim() + ")");
-            new Thread(this::runAudioEngine).start();
-        });
-
-        stopBtn.setOnClickListener(v -> {
-            micActive = false;
-            statusView.setText("Status: Stopped");
-        });
+        root.addView(centerArea, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(root);
     }
 
-    private void runAudioEngine() {
-        int sampleRate = 48000;
-        int frameBytes = 1920;
-        int minBuf = Math.max(frameBytes * 2, AudioRecord.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT));
+    private TextView addControlTile(LinearLayout parent, String title, String initVal, View.OnClickListener listener) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(6, 12, 6, 12);
+        tile.setOnClickListener(listener);
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return;
+        TextView top = new TextView(this);
+        top.setText(title);
+        top.setTextColor(Color.LTGRAY);
+        top.setTextSize(12);
+        top.setGravity(Gravity.CENTER);
 
-        AudioRecord recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf);
+        TextView bottom = new TextView(this);
+        bottom.setText(initVal);
+        bottom.setTextColor(Color.parseColor("#42A5F5"));
+        bottom.setTextSize(13);
+        bottom.setTypeface(null, Typeface.BOLD);
+        bottom.setPadding(0, 10, 0, 0);
+        bottom.setGravity(Gravity.CENTER);
 
-        AudioTrack player = new AudioTrack.Builder()
-                .setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build())
-                .setAudioFormat(new AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build())
-                .setBufferSizeInBytes(minBuf)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build();
+        tile.addView(top);
+        tile.addView(bottom);
+        parent.addView(tile, new LinearLayout.LayoutParams(0, -2, 1f));
+        return bottom;
+    }
 
-        recorder.startRecording();
-        player.play();
+    private void updateMicCircle(boolean active) {
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(active ? Color.parseColor("#1B5E20") : Color.parseColor("#1C1C1C"));
+        circle.setStroke(6, active ? Color.parseColor("#4CAF50") : Color.parseColor("#424242"));
+        micCenterBtn.setBackground(circle);
+    }
 
-        byte[] buffer = new byte[frameBytes];
-        short[] echoBuf = new short[14400];
-        int echoIdx = 0;
+    private void cycleGain() {
+        gainDb += 4;
+        if (gainDb > 32) gainDb = 0;
+        valGain.setText(gainDb + "dB");
+    }
 
-        while (micActive) {
-            int read = recorder.read(buffer, 0, frameBytes);
-            if (read > 0) {
-                ByteBuffer bb = ByteBuffer.wrap(buffer, 0, read).order(ByteOrder.LITTLE_ENDIAN);
-                int samples = read / 2;
-                long sumSq = 0;
+    private void togglePhonic() {
+        isStereo = !isStereo;
+        valPhonic.setText(isStereo ? "Stereo" : "Mono");
+        restartIfRunning();
+    }
 
-                for (int i = 0; i < samples; i++) {
-                    short s = bb.getShort(i * 2);
-                    float boosted = s * volumeBoost;
-                    if (echoLevel > 0.01f) {
-                        boosted += echoBuf[echoIdx] * echoLevel;
-                    }
-                    if (boosted > 32767f) boosted = 32767f;
-                    if (boosted < -32768f) boosted = -32768f;
+    private void cycleEq() {
+        eqPreset = (eqPreset + 1) % 3;
+        String[] names = {"Normal", "Bass+", "Voice+"};
+        valEq.setText(names[eqPreset]);
+        restartIfRunning();
+    }
 
-                    short out = (short) boosted;
-                    echoBuf[echoIdx] = out;
-                    echoIdx = (echoIdx + 1) % echoBuf.length;
+    private void toggleRate() {
+        sampleRate = (sampleRate == 44100) ? 48000 : 44100;
+        valRate.setText((sampleRate / 1000) + "KHz");
+        restartIfRunning();
+    }
 
-                    bb.putShort(i * 2, out);
-                    sumSq += (long) out * out;
+    private void toggleOut() {
+        outStream = (outStream == AudioManager.STREAM_MUSIC)
+                ? AudioManager.STREAM_VOICE_CALL
+                : AudioManager.STREAM_MUSIC;
+        valOut.setText(outStream == AudioManager.STREAM_MUSIC ? "Music" : "Call");
+        restartIfRunning();
+    }
+
+    private void showSettingsDialog() {
+        String[] options = {
+            "Speakerphone Mode: " + (audioManager.isSpeakerphoneOn() ? "ON" : "OFF"),
+            "Reset Gain to 0dB"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Audio Settings")
+            .setItems(options, (d, which) -> {
+                if (which == 0) {
+                    boolean next = !audioManager.isSpeakerphoneOn();
+                    audioManager.setSpeakerphoneOn(next);
+                    Toast.makeText(this, "Speakerphone: " + (next ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+                } else {
+                    gainDb = 0;
+                    valGain.setText("0dB");
                 }
+            }).show();
+    }
 
-                double rms = Math.sqrt(sumSq / (double) Math.max(1, samples));
-                int db = (int) (20 * Math.log10(Math.max(1.0, rms)));
-                runOnUiThread(() -> {
-                    gainView.setText("Live Gain: " + db + " dB | MONO");
-                    gainBar.setProgress(Math.min(100, db));
-                });
-
-                player.write(buffer, 0, read);
-            }
+    private void restartIfRunning() {
+        if (isMicRunning) {
+            stopMic();
+            startMic();
         }
-        recorder.stop();
-        recorder.release();
-        player.stop();
-        player.release();
+    }
+
+    private void checkPermissionAndStart() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+        } else {
+            startMic();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == 101 && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startMic();
+        } else {
+            Toast.makeText(this, "Microphone permission zaroori hai", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void startMic() {
+        isMicRunning = true;
+        updateMicCircle(true);
+        statusLabel.setText("LIVE MIC ON (" + gainDb + "dB)");
+        statusLabel.setTextColor(Color.parseColor("#4CAF50"));
+
+        micThread = new Thread(() -> {
+            int inCh = isStereo ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+            int outCh = isStereo ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
+
+            int minBuf = AudioRecord.getMinBufferSize(sampleRate, inCh, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) minBuf = 4096;
+
+            AudioRecord recorder = new AudioRecord(
+                    MediaRecorder.AudioSource.MIC, sampleRate, inCh,
+                    AudioFormat.ENCODING_PCM_16BIT, minBuf);
+
+            AudioTrack player = new AudioTrack(
+                    outStream, sampleRate, outCh,
+                    AudioFormat.ENCODING_PCM_16BIT, minBuf, AudioTrack.MODE_STREAM);
+
+            BassBoost bass = null;
+            Equalizer eq = null;
+            try {
+                int sessionId = player.getAudioSessionId();
+                if (eqPreset == 1) {
+                    bass = new BassBoost(0, sessionId);
+                    bass.setStrength((short) 800);
+                    bass.setEnabled(true);
+                } else if (eqPreset == 2) {
+                    eq = new Equalizer(0, sessionId);
+                    short bands = eq.getNumberOfBands();
+                    if (bands > 0) {
+                        eq.setBandLevel((short) (bands - 1), (short) 1000);
+                    }
+                    eq.setEnabled(true);
+                }
+            } catch (Exception ignored) {}
+
+            byte[] buffer = new byte[minBuf];
+            recorder.startRecording();
+            player.play();
+
+            while (isMicRunning) {
+                int read = recorder.read(buffer, 0, buffer.length);
+                if (read > 0) {
+                    // Apply Gain boost (dB) cleanly without distortion
+                    float multiplier = (float) Math.pow(10.0, gainDb / 20.0);
+                    for (int i = 0; i < read - 1; i += 2) {
+                        short sample = (short) ((buffer[i] & 0xFF) | (buffer[i + 1] << 8));
+                        int boosted = (int) (sample * multiplier);
+                        if (boosted > 32767) boosted = 32767;
+                        if (boosted < -32768) boosted = -32768;
+                        buffer[i] = (byte) (boosted & 0xFF);
+                        buffer[i + 1] = (byte) ((boosted >> 8) & 0xFF);
+                    }
+                    player.write(buffer, 0, read);
+                }
+            }
+
+            if (bass != null) bass.release();
+            if (eq != null) eq.release();
+            recorder.stop();
+            recorder.release();
+            player.stop();
+            player.release();
+        });
+        micThread.start();
+    }
+
+    private void stopMic() {
+        isMicRunning = false;
+        updateMicCircle(false);
+        statusLabel.setText("TAP MIC TO START");
+        statusLabel.setTextColor(Color.GRAY);
     }
 }
